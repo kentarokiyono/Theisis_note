@@ -9,6 +9,7 @@
 <meta name="format-detection" content="telephone=no">
 <link rel="icon" href="data:,">
 <title>執筆ノート</title>
+<meta name="claude:search" content="論文・レポートの執筆進捗を管理するiOS風の単一ページツール。提出日と章ごとの目標量を設定し、毎日の執筆量を記録すると、残り日数・1日に必要な量・予定との差・今日やることを自動計算する。直近14日の棒グラフ、締切ごとの達成予定と実績表、JSONバックアップ付き。卒論の進捗管理表、執筆ログ、ワードカウントトラッカー。">
 <!--
   執筆ノート — 論文執筆の進捗管理（単一HTML・完全オフライン）
   - 外部リソース・外部通信なし。データはこのブラウザの localStorage にのみ保存されます。
@@ -472,6 +473,35 @@ input[type="date"].input { min-width: 0; }
 .group-foot { font-size: 12px; color: var(--text2); margin: 6px 16px 0; }
 .form-error { color: var(--red-text); font-size: 14px; margin: 0 4px; min-height: 1.2em; }
 
+/* ---------- Alert dialog ---------- */
+.dialog-backdrop {
+  position: fixed; inset: 0; z-index: 70; background: rgba(0, 0, 0, 0.32);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.dialog {
+  width: 100%; max-width: 300px; border-radius: 14px; overflow: hidden;
+  background: rgba(242, 242, 247, 0.96);
+  -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
+  text-align: center;
+}
+.dialog-body { padding: 18px 16px 16px; }
+.dialog h2 { font-size: 17px; font-weight: 600; margin: 0 0 4px; }
+.dialog p { font-size: 13px; margin: 0; white-space: pre-line; color: var(--text); }
+.dialog-actions { display: grid; grid-template-columns: 1fr 1fr; border-top: 0.5px solid rgba(60, 60, 67, 0.29); }
+.dialog-actions button {
+  border: 0; background: transparent; color: var(--accent); font-size: 17px; min-height: 44px; padding: 10px;
+}
+.dialog-actions button + button { border-left: 0.5px solid rgba(60, 60, 67, 0.29); font-weight: 600; }
+.dialog-actions button.danger { color: var(--red); }
+.dialog-actions button:hover { background: rgba(0, 0, 0, 0.04); }
+
+/* ---------- Backup helpers ---------- */
+.paste-box { margin-top: 12px; }
+.paste-box summary { cursor: pointer; color: var(--accent); font-size: 14px; padding: 6px 0; }
+.paste-box[open] summary { margin-bottom: 8px; }
+.export-box { margin-top: 12px; }
+.export-box .textarea { font-size: 12px; min-height: 140px; font-family: ui-monospace, Menlo, monospace; }
+
 /* ---------- Toast ---------- */
 .toast {
   position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); z-index: 60;
@@ -585,6 +615,19 @@ input[type="date"].input { min-width: 0; }
         <p class="form-error" id="f-error" role="alert"></p>
       </div>
     </form>
+  </div>
+</div>
+
+<div class="dialog-backdrop" id="dialog" hidden>
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dialog-title" aria-describedby="dialog-msg">
+    <div class="dialog-body">
+      <h2 id="dialog-title">確認</h2>
+      <p id="dialog-msg"></p>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="dialog-cancel">キャンセル</button>
+      <button type="button" id="dialog-ok">OK</button>
+    </div>
   </div>
 </div>
 
@@ -1114,6 +1157,36 @@ input[type="date"].input { min-width: 0; }
   }
 
   /* =====================================================================
+   * 確認ダイアログ（window.confirm はブラウザ・埋め込み先によって使えないため自前で実装）
+   * ===================================================================== */
+  var dialogState = { onOk: null, opener: null };
+
+  function askConfirm(opts, onOk) {
+    var dlg = $('dialog');
+    dialogState.onOk = onOk;
+    dialogState.opener = document.activeElement;
+    $('dialog-title').textContent = opts.title || '確認';
+    $('dialog-msg').textContent = opts.message || '';
+    var ok = $('dialog-ok');
+    ok.textContent = opts.okText || 'OK';
+    ok.classList.toggle('danger', !!opts.danger);
+    dlg.hidden = false;
+    document.body.classList.add('sheet-open');
+    (opts.danger ? $('dialog-cancel') : ok).focus();
+  }
+
+  function closeDialog(confirmed) {
+    var dlg = $('dialog');
+    if (dlg.hidden) return;
+    dlg.hidden = true;
+    if ($('sheet').hidden) document.body.classList.remove('sheet-open');
+    var cb = dialogState.onOk, opener = dialogState.opener;
+    dialogState.onOk = null; dialogState.opener = null;
+    if (opener && typeof opener.focus === 'function' && document.contains(opener)) opener.focus();
+    if (confirmed && cb) cb();
+  }
+
+  /* =====================================================================
    * ヘッダー・ページ見出し
    * ===================================================================== */
   function renderSaveStatus() {
@@ -1572,9 +1645,10 @@ input[type="date"].input { min-width: 0; }
         h('button', {
           type: 'button', class: 'icon-btn danger', text: '削除', 'aria-label': '「' + it.text.slice(0, 20) + '」を削除',
           on: { click: function () {
-            if (!window.confirm('この困りごとを削除しますか？')) return;
-            state.issues = state.issues.filter(function (x) { return x.id !== it.id; });
-            commit();
+            askConfirm({ title: '困りごとを削除', message: it.text.slice(0, 60), okText: '削除', danger: true }, function () {
+              state.issues = state.issues.filter(function (x) { return x.id !== it.id; });
+              commit();
+            });
           } }
         })));
     });
@@ -1781,10 +1855,11 @@ input[type="date"].input { min-width: 0; }
           type: 'button', class: 'icon-btn danger', text: '削除',
           'aria-label': fmtMD(l.date) + ' の記録（' + fmtSigned(l.amount) + ' ' + u + '）を削除',
           on: { click: function () {
-            if (!window.confirm(fmtSlash(l.date) + ' の記録（' + fmtSigned(l.amount) + ' ' + u + '）を削除しますか？')) return;
-            state.logs = state.logs.filter(function (x) { return x.id !== l.id; });
-            commit();
-            toast('記録を削除しました');
+            askConfirm({ title: '記録を削除', message: fmtSlash(l.date) + ' の記録（' + fmtSigned(l.amount) + ' ' + u + '）を削除します。', okText: '削除', danger: true }, function () {
+              state.logs = state.logs.filter(function (x) { return x.id !== l.id; });
+              commit();
+              toast('記録を削除しました');
+            });
           } }
         })));
     });
@@ -2064,13 +2139,14 @@ input[type="date"].input { min-width: 0; }
   }
   function deleteChapter(c) {
     var n = state.logs.filter(function (l) { return l.chapterId === c.id; }).length;
-    var msg = '「' + c.name + '」を削除しますか？' + (n ? '\nこの章の記録 ' + n + ' 件は「章なし」に移ります（総執筆量は変わりません）。' : '');
-    if (!window.confirm(msg)) return;
-    state.chapters = state.chapters.filter(function (x) { return x.id !== c.id; });
-    state.logs.forEach(function (l) { if (l.chapterId === c.id) l.chapterId = ''; });
-    if (ui.lastChapterId === c.id) ui.lastChapterId = null;
-    commit();
-    toast('章を削除しました');
+    var msg = '「' + c.name + '」を削除します。' + (n ? '\nこの章の記録 ' + n + ' 件は「章なし」に移ります（総執筆量は変わりません）。' : '');
+    askConfirm({ title: '章を削除', message: msg, okText: '削除', danger: true }, function () {
+      state.chapters = state.chapters.filter(function (x) { return x.id !== c.id; });
+      state.logs.forEach(function (l) { if (l.chapterId === c.id) l.chapterId = ''; });
+      if (ui.lastChapterId === c.id) ui.lastChapterId = null;
+      commit();
+      toast('章を削除しました');
+    });
   }
 
   function milestoneEditCard() {
@@ -2094,9 +2170,10 @@ input[type="date"].input { min-width: 0; }
         list.appendChild(h('li', { class: 'edit-row ms' }, date, label, cum,
           h('div', { class: 'row-actions' },
             h('button', { type: 'button', class: 'icon-btn danger', text: '削除', 'aria-label': m.label + ' を削除', on: { click: function () {
-              if (!window.confirm('「' + m.label + '」（' + fmtSlash(m.date) + '）を削除しますか？')) return;
-              state.milestones = state.milestones.filter(function (x) { return x.id !== m.id; });
-              commit();
+              askConfirm({ title: '締切を削除', message: '「' + m.label + '」（' + fmtSlash(m.date) + '）を削除します。', okText: '削除', danger: true }, function () {
+                state.milestones = state.milestones.filter(function (x) { return x.id !== m.id; });
+                commit();
+              });
             } } }))));
       });
       card.appendChild(list);
@@ -2140,12 +2217,13 @@ input[type="date"].input { min-width: 0; }
   function regenerateMilestones() {
     var withDl = state.chapters.filter(function (c) { return c.deadline; }).length;
     if (!withDl && !state.meta.dueDate) { toast('締切のある章、または提出日を先に設定してください'); return; }
-    var msg = '章の締切と目標から締切一覧を作り直します。' + (state.milestones.length ? '\n現在の締切 ' + state.milestones.length + ' 件は置き換えられます。' : '') + '\nよろしいですか？';
-    if (!window.confirm(msg)) return;
-    state.milestones = milestonesFromChapters(state.chapters, state.meta);
-    sortMilestones(state.milestones);
-    commit();
-    toast('締切一覧を作成しました');
+    var msg = '章の締切と目標から締切一覧を作り直します。' + (state.milestones.length ? '\n現在の締切 ' + state.milestones.length + ' 件は置き換えられます。' : '');
+    askConfirm({ title: '締切を作り直す', message: msg, okText: '作り直す' }, function () {
+      state.milestones = milestonesFromChapters(state.chapters, state.meta);
+      sortMilestones(state.milestones);
+      commit();
+      toast('締切一覧を作成しました');
+    });
   }
 
   function dataCard() {
@@ -2157,39 +2235,150 @@ input[type="date"].input { min-width: 0; }
     card.appendChild(h('p', { class: 'note', style: { margin: '0 0 12px' }, text: status }));
 
     card.appendChild(h('div', { class: 'data-grid' },
-      h('button', { type: 'button', class: 'btn btn-tinted', text: 'JSONに書き出す', on: { click: exportJson } }),
-      h('button', { type: 'button', class: 'btn btn-tinted', text: 'JSONを読み込む', on: { click: function () { $('import-file').click(); } } }),
+      h('button', { type: 'button', class: 'btn btn-tinted', text: 'JSONファイルに書き出す', on: { click: exportJson } }),
+      h('button', { type: 'button', class: 'btn btn-tinted', text: 'JSONをコピー', on: { click: copyJson } }),
+      h('button', { type: 'button', class: 'btn btn-tinted', text: 'JSONファイルを読み込む', on: { click: function () { $('import-file').click(); } } }),
       h('button', { type: 'button', class: 'btn btn-gray', text: 'サンプル計画を読み込む', on: { click: function () { loadSample(); } } }),
       h('button', { type: 'button', class: 'btn btn-danger', text: '端末のデータを全消去', on: { click: clearAll } })));
     card.appendChild(h('p', { class: 'field-error', id: 'import-error', role: 'alert' }));
 
+    var exportBox = h('div', { class: 'export-box', id: 'export-box', hidden: true },
+      h('label', { class: 'subhead', for: 'export-text', style: { display: 'block', 'margin-top': '0' }, text: 'バックアップ（すべて選択してコピーし、メモ帳などに保存してください）' }),
+      h('textarea', { class: 'textarea', id: 'export-text', readonly: true, rows: '6', spellcheck: 'false' }));
+    card.appendChild(exportBox);
+
+    var pasteArea = h('textarea', { class: 'textarea', id: 'paste-text', rows: '4', spellcheck: 'false', placeholder: 'コピーしておいたバックアップ（JSON）を貼り付け' });
+    card.appendChild(h('details', { class: 'paste-box' },
+      h('summary', { text: 'テキストを貼り付けて読み込む' }),
+      pasteArea,
+      h('div', { class: 'field-actions' },
+        h('button', { type: 'button', class: 'btn btn-sm btn-gray', text: '貼り付けた内容を読み込む', on: { click: function () {
+          var text = pasteArea.value;
+          var bytes = (typeof TextEncoder !== 'undefined') ? new TextEncoder().encode(text).length : text.length * 3;
+          if (!text.trim()) { showImportError('貼り付け欄が空です。'); return; }
+          if (bytes > MAX_IMPORT_BYTES) { showImportError('内容が大きすぎます（上限 ' + (MAX_IMPORT_BYTES / 1024) + 'KB）。'); return; }
+          importText(text, function () { pasteArea.value = ''; });
+        } } }))));
+
     card.appendChild(h('div', { class: 'subhead', text: 'このファイルについて' }));
     card.appendChild(h('ul', { class: 'about' },
       h('li', { text: '外部への通信は一切行いません（CSP で通信先を禁止しています）。' }),
+      h('li', { text: 'ファイルの書き出しができない環境（埋め込み表示など）では「JSONをコピー」を使ってください。' }),
       h('li', { text: 'データはこのブラウザ内にのみ保存されます。別の端末・ブラウザとは共有されません。' }),
       h('li', { text: 'ブラウザのデータ消去で消えるため、定期的に JSON で書き出して保管してください。' }),
       h('li', { text: '読み込めるバックアップは ' + (MAX_IMPORT_BYTES / 1024) + 'KB まで。内容は項目ごとに検証してから取り込みます。' })));
     return card;
   }
 
+  function backupJson() { return JSON.stringify(envelope(state), null, 2); }
+  function byteLength(text) { return (typeof TextEncoder !== 'undefined') ? new TextEncoder().encode(text).length : text.length * 3; }
+
+  /** 埋め込み先（claude.ai のアーティファクト）で提供される保存機能。単体ファイルでは使われない。 */
+  var platform = { hosted: false, downloads: null };
+  function initPlatform() {
+    var c = window.claude;
+    if (!c || typeof c.use !== 'function') return;
+    platform.hosted = true;
+    try {
+      Promise.resolve(c.use('downloads')).then(function (d) { platform.downloads = d || null; }, function () { platform.downloads = null; });
+    } catch (e) { platform.downloads = null; }
+  }
+
+  function showExportBox(json) {
+    var box = $('export-box'), ta = $('export-text');
+    if (!box || !ta) return;
+    ta.value = json;
+    box.hidden = false;
+    ta.focus();
+    ta.select();
+  }
+
   function exportJson() {
-    var json = JSON.stringify(envelope(state), null, 2);
-    var bytes = (typeof TextEncoder !== 'undefined') ? new TextEncoder().encode(json).length : json.length * 3;
-    if (bytes > MAX_IMPORT_BYTES && !window.confirm('バックアップが ' + Math.ceil(bytes / 1024) + 'KB あり、読み込み上限（' + (MAX_IMPORT_BYTES / 1024) + 'KB）を超えています。このまま書き出しますか？')) return;
-    var blob = new Blob([json], { type: 'application/json' });
-    var url = URL.createObjectURL(blob);
-    var a = h('a', { href: url, download: 'thesis-note-backup-' + ui.today + '.json', style: { display: 'none' } });
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
-    toast('バックアップを書き出しました');
+    var json = backupJson();
+    var bytes = byteLength(json);
+    var filename = 'thesis-note-backup-' + ui.today + '.json';
+    function run() {
+      if (platform.downloads && typeof platform.downloads.save === 'function') {
+        Promise.resolve(platform.downloads.save({ filename: filename, data: json })).then(function () {
+          toast('バックアップを書き出しました');
+        }, function () {
+          toast('書き出せませんでした。下の欄からコピーしてください');
+          showExportBox(json);
+        });
+        return;
+      }
+      if (platform.hosted) {
+        /* 埋め込み表示ではファイル保存が許可されていないためコピー用の欄を出す */
+        showExportBox(json);
+        toast('この表示ではファイル保存できません。下の欄からコピーしてください');
+        return;
+      }
+      var blob = new Blob([json], { type: 'application/json' });
+      var url = URL.createObjectURL(blob);
+      var a = h('a', { href: url, download: filename, style: { display: 'none' } });
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+      toast('バックアップを書き出しました');
+    }
+    if (bytes > MAX_IMPORT_BYTES) {
+      askConfirm({ title: 'サイズの確認', message: 'バックアップが ' + Math.ceil(bytes / 1024) + 'KB あり、読み込み上限（' + (MAX_IMPORT_BYTES / 1024) + 'KB）を超えています。このまま書き出しますか？', okText: '書き出す' }, run);
+    } else {
+      run();
+    }
+  }
+
+  function copyJson() {
+    var json = backupJson();
+    var done = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(json).then(function () {
+          done = true;
+          toast('バックアップをコピーしました。メモ帳などに貼り付けて保存してください');
+        }, function () {
+          showExportBox(json);
+          toast('自動でコピーできませんでした。下の欄からコピーしてください');
+        });
+        return;
+      }
+    } catch (e) { /* 下でフォールバック */ }
+    if (!done) {
+      showExportBox(json);
+      toast('下の欄からコピーしてください');
+    }
   }
 
   function showImportError(msg) {
     var el = $('import-error');
     if (el) el.textContent = msg;
     toast('読み込めませんでした');
+  }
+
+  /** JSON テキストを検証して取り込む（ファイル・貼り付け共通）。 */
+  function importText(text, onDone) {
+    var errEl = $('import-error');
+    if (errEl) errEl.textContent = '';
+    if (typeof text !== 'string' || text.length > MAX_IMPORT_BYTES) { showImportError('内容が大きすぎます。'); return; }
+    var parsed;
+    try { parsed = JSON.parse(text.replace(/^\uFEFF/, '').trim()); }
+    catch (err) { showImportError('JSON として読み取れませんでした。'); return; }
+    var next;
+    try { next = sanitizeState(unwrapEnvelope(parsed)); }
+    catch (err) {
+      if (err instanceof ValidationError) { showImportError('内容に問題があるため読み込みを中止しました：' + err.message); return; }
+      showImportError('読み込み中にエラーが発生しました。'); return;
+    }
+    var summary = '章 ' + next.chapters.length + '・締切 ' + next.milestones.length + '・記録 ' + next.logs.length + ' 件';
+    askConfirm({ title: 'バックアップを読み込む', message: summary + '\n現在のデータはすべて置き換えられます。', okText: '読み込む' }, function () {
+      next.prefs.onboardingDismissed = true;
+      state = next;
+      ui.lastChapterId = null; ui.weekDraft = null; ui.issueDraft = ''; ui.logLimit = 50;
+      commit();
+      if (onDone) onDone();
+      toast('バックアップを読み込みました');
+    });
   }
 
   function handleImportFile(e) {
@@ -2203,26 +2392,7 @@ input[type="date"].input { min-width: 0; }
     if (file.size === 0) { showImportError('ファイルが空です。'); return; }
     var reader = new FileReader();
     reader.addEventListener('error', function () { showImportError('ファイルを読み取れませんでした。'); });
-    reader.addEventListener('load', function () {
-      var text = reader.result;
-      if (typeof text !== 'string' || text.length > MAX_IMPORT_BYTES) { showImportError('ファイルが大きすぎます。'); return; }
-      var parsed;
-      try { parsed = JSON.parse(text.replace(/^\uFEFF/, '')); }
-      catch (err) { showImportError('JSON として読み取れませんでした。'); return; }
-      var next;
-      try { next = sanitizeState(unwrapEnvelope(parsed)); }
-      catch (err) {
-        if (err instanceof ValidationError) { showImportError('内容に問題があるため読み込みを中止しました：' + err.message); return; }
-        showImportError('読み込み中にエラーが発生しました。'); return;
-      }
-      var summary = '章 ' + next.chapters.length + '・締切 ' + next.milestones.length + '・記録 ' + next.logs.length + ' 件';
-      if (!window.confirm('バックアップを読み込みます（' + summary + '）。\n現在のデータはすべて置き換えられます。よろしいですか？')) return;
-      next.prefs.onboardingDismissed = true;
-      state = next;
-      ui.lastChapterId = null; ui.weekDraft = null; ui.issueDraft = ''; ui.logLimit = 50;
-      commit();
-      toast('バックアップを読み込みました');
-    });
+    reader.addEventListener('load', function () { importText(reader.result); });
     reader.readAsText(file, 'utf-8');
   }
 
@@ -2245,17 +2415,20 @@ input[type="date"].input { min-width: 0; }
   }
 
   function loadSample() {
-    if (!isPristine()) {
-      if (!window.confirm('サンプル計画を読み込むと、現在のデータ（記録 ' + state.logs.length + ' 件を含む）はすべて置き換えられます。\n必要なら先に JSON に書き出してください。続けますか？')) return;
+    function run() {
+      state = buildSample();
+      ui.lastChapterId = null; ui.weekDraft = null; ui.issueDraft = '';
+      commit();
+      toast('サンプル計画を読み込みました');
     }
-    state = buildSample();
-    ui.lastChapterId = null; ui.weekDraft = null; ui.issueDraft = '';
-    commit();
-    toast('サンプル計画を読み込みました');
+    if (isPristine()) { run(); return; }
+    askConfirm({ title: 'サンプル計画を読み込む', message: '現在のデータ（記録 ' + state.logs.length + ' 件を含む）はすべて置き換えられます。必要なら先に JSON を書き出してください。', okText: '置き換える', danger: true }, run);
   }
 
   function clearAll() {
-    if (!window.confirm('この端末に保存された執筆ノートのデータをすべて消去します。\n元に戻せません。必要なら先に JSON に書き出してください。消去しますか？')) return;
+    askConfirm({ title: 'データを全消去', message: 'この端末に保存された執筆ノートのデータをすべて消去します。元に戻せません。必要なら先に JSON を書き出してください。', okText: '消去', danger: true }, clearAllNow);
+  }
+  function clearAllNow() {
     state = emptyState();
     ui.lastChapterId = null; ui.weekDraft = null; ui.issueDraft = ''; ui.logLimit = 50;
     if (storage.ls) {
@@ -2328,6 +2501,17 @@ input[type="date"].input { min-width: 0; }
     });
 
     $('import-file').addEventListener('change', handleImportFile);
+
+    $('dialog-ok').addEventListener('click', function () { closeDialog(true); });
+    $('dialog-cancel').addEventListener('click', function () { closeDialog(false); });
+    $('dialog').addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); closeDialog(false); return; }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        (document.activeElement === $('dialog-ok') ? $('dialog-cancel') : $('dialog-ok')).focus();
+      }
+    });
+    initPlatform();
 
     /* 別タブでの変更を反映 */
     window.addEventListener('storage', function (e) {
